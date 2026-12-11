@@ -81,10 +81,33 @@ struct BridgeConfig: Equatable {
     }
 }
 
+/// PC 端可切换的项目目录候选（fs_dirs_result.dirs）
+struct PCDirEntry: Identifiable, Equatable {
+    let id: String        // 绝对路径（唯一）
+    let name: String
+    let path: String
+    let recent: Bool      // 来源是「最近使用」
+    let current: Bool     // 桌面当前打开的项目
+}
+
+/// 桌面机标识（hello.machine）：用户名用作绑定显示的默认名，host 作副标题
+struct DesktopMachine: Equatable {
+    let user: String?
+    let host: String?
+
+    /// 显示名优先用户名；取不到时回落 hostname（再不行由调用方回落 host:port）
+    var displayName: String? {
+        if let u = user, !u.isEmpty { return u }
+        if let h = host, !h.isEmpty { return h }
+        return nil
+    }
+}
+
 /// 壳关心的事件子集（其余事件由 WebView 内的页面渲染）
 enum ShellEvent {
     case hello(sessions: [SessionMeta], queue: [QueueItem], config: BridgeConfig?,
-               current: String?, live: [[String: Any]], scope: String)
+               current: String?, live: [[String: Any]], scope: String,
+               machine: DesktopMachine?)
     case view(String)
     case queue([QueueItem])
     case config(BridgeConfig)
@@ -94,6 +117,8 @@ enum ShellEvent {
     case question([String: Any])      // agent-question 载荷（提问/选项）
     case fsFilesResult(reqId: UInt64, project: String?, files: [String], error: String?)
     case fsReadResult(reqId: UInt64, path: String?, content: String?, error: String?)
+    case fsDirsResult(reqId: UInt64, project: String?, dirs: [PCDirEntry], error: String?)
+    case fsSetDirResult(reqId: UInt64, project: String?, error: String?)
 
     static func parse(_ dict: [String: Any]) -> ShellEvent? {
         switch dict["type"] as? String {
@@ -104,7 +129,8 @@ enum ShellEvent {
                 config: (dict["config"] as? [String: Any]).map(BridgeConfig.parse),
                 current: dict["current"] as? String,
                 live: (dict["live"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? [],
-                scope: dict["scope"] as? String ?? "all")
+                scope: dict["scope"] as? String ?? "all",
+                machine: parseMachine(dict["machine"]))
         case "view":
             return .view(dict["session_id"] as? String ?? "")
         case "queue":
@@ -133,9 +159,41 @@ enum ShellEvent {
                 path: dict["path"] as? String,
                 content: dict["content"] as? String,
                 error: dict["error"] as? String)
+        case "fs_dirs_result":
+            // 手机查看 PC 目录候选（当前项目 + 工作空间项目 + 最近使用）
+            return .fsDirsResult(
+                reqId: (dict["req_id"] as? NSNumber)?.uint64Value ?? 0,
+                project: dict["project"] as? String,
+                dirs: (dict["dirs"] as? [Any])?.compactMap { any -> PCDirEntry? in
+                    guard let d = any as? [String: Any], let path = d["path"] as? String else { return nil }
+                    return PCDirEntry(
+                        id: path,
+                        name: d["name"] as? String ?? (path as NSString).lastPathComponent,
+                        path: path,
+                        recent: d["recent"] as? Bool ?? false,
+                        current: d["current"] as? Bool ?? false)
+                } ?? [],
+                error: dict["error"] as? String)
+        case "fs_set_dir_result":
+            // 手机切换 PC 目录的应答（成功带新项目根，失败带原因）
+            return .fsSetDirResult(
+                reqId: (dict["req_id"] as? NSNumber)?.uint64Value ?? 0,
+                project: dict["project"] as? String,
+                error: dict["error"] as? String)
         default:
             return nil  // pair/pong 等壳不关心
         }
+    }
+
+    /// hello.machine 解析：空字段归一为 nil，两者皆空视为未提供
+    static func parseMachine(_ any: Any?) -> DesktopMachine? {
+        guard let d = any as? [String: Any] else { return nil }
+        let user = (d["user"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = (d["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let u = (user?.isEmpty ?? true) ? nil : user
+        let h = (host?.isEmpty ?? true) ? nil : host
+        guard u != nil || h != nil else { return nil }
+        return DesktopMachine(user: u, host: h)
     }
 
     static func parseSessions(_ arr: [Any]) -> [SessionMeta] {

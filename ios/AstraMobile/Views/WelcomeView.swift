@@ -24,31 +24,11 @@ struct WelcomeView: View {
                 } header: {
                     Text("绑定桌面端")
                 } footer: {
-                    Text("在桌面端 Astra 的「手机遥控」页生成设备密钥二维码后扫描；密钥只存于本机 Keychain。")
+                    Text("可反复扫码绑定多台桌面端，在下方列表中一键切换；密钥只存于本机 Keychain。")
                 }
 
                 if !store.desktops.isEmpty {
-                    Section("已绑定的桌面端") {
-                        ForEach(store.desktops) { desktop in
-                            Button {
-                                store.select(desktop.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(desktop.label)
-                                        .font(.body.monospaced())
-                                        .foregroundStyle(.primary)
-                                    Text("添加于 \(desktop.addedAt.formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .onDelete { indices in
-                            for index in indices {
-                                store.remove(store.desktops[index].id)
-                            }
-                        }
-                    }
+                    BoundDesktopsSection()
                 }
             }
             .navigationTitle("Astra")

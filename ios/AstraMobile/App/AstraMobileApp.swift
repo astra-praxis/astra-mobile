@@ -41,6 +41,8 @@ struct AstraMobileApp: App {
 final class AppState: ObservableObject {
     /// 扫码 sheet 是否弹出
     @Published var showScanner = false
+    /// 设置页是否展开（整页从右侧滑入，非底部弹框）
+    @Published var showSettings = false
 }
 
 /// 深链：astra://bind?url=<URL 编码后的入口 URL>

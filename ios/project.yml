@@ -3,6 +3,8 @@ options:
   bundleIdPrefix: io.astra.mobile
   deploymentTarget:
     iOS: "16.0"
+    # 手表部署目标保持低值：物理表（如 Series 7）未必能升级到最新 watchOS，
+    # 设成 27.0 会导致嵌入表的 MinimumOSVersion=27.0、真机永远装不上
     watchOS: "9.4"
   createIntermediateGroups: true
 settings:
@@ -11,6 +13,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: SR52SNX4YC
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 targets:
@@ -28,6 +31,9 @@ targets:
       path: AstraWatch/Info.plist
       properties:
         CFBundleDisplayName: Astra
+        # 嵌入的手表 App 版本号跟随主工程，和手机 App 保持一致
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: io.astra.mobile.AstraMobile
         WKWatchOnly: false
@@ -61,3 +67,16 @@ targets:
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
         UIRequiresFullScreen: true
+schemes:
+  AstraMobile:
+    build:
+      targets:
+        AstraMobile: all
+    run:
+      config: Debug
+  AstraWatch:
+    build:
+      targets:
+        AstraWatch: all
+    run:
+      config: Debug

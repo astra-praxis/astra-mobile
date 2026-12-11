@@ -5,7 +5,7 @@ import SwiftUI
 /// 队列/新对话/模型与思考收在卡内左下（单手可达），发送在右下。
 /// 右侧语音/文字切换：语音模式输入区变为「按住说话」（Speech 实时转写，松手发送、上滑取消）。
 /// 加号入口：发图片/文件到 PC（图片 PC 端归一化，文件 PC 端落盘粘贴目录）；
-/// 以及浏览 PC 当前打开的项目文件（fs 转发到桌面前端）。
+/// 以及浏览 PC 当前打开的项目文件、切换 PC 当前项目目录（fs 转发到桌面前端）。
 struct InputBar: View {
     @EnvironmentObject var store: ShellStore
 
@@ -39,6 +39,7 @@ struct InputBar: View {
     @State private var showPhotoPicker = false
     @State private var showFileImporter = false
     @State private var showPCFiles = false
+    @State private var showPCDirs = false
     @State private var pickerItems: [PhotosPickerItem] = []
 
     private var hasAttachments: Bool {
@@ -158,6 +159,9 @@ struct InputBar: View {
                 focused = true
             }
         }
+        .sheet(isPresented: $showPCDirs) {
+            PCDirectoryView()
+        }
         .onAppear {
             #if DEBUG
             // 模拟器截图/调试钩子：启动直接进入语音模式
@@ -195,6 +199,10 @@ struct InputBar: View {
             trayButton(icon: "desktopcomputer", label: "PC 文件") {
                 showAttachTray = false
                 showPCFiles = true
+            }
+            trayButton(icon: "externaldrive", label: "PC 目录") {
+                showAttachTray = false
+                showPCDirs = true
             }
             Spacer(minLength: 0)
         }

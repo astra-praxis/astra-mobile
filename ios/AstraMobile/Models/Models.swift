@@ -25,13 +25,22 @@ struct BindTarget: Equatable {
 }
 
 /// 已绑定的桌面端（元数据持久化在 UserDefaults；secret 在 Keychain）
+/// name：hello.machine 下发的电脑用户名（或 hostname），首次连上后回写并持久化；
+/// 老数据无此字段时回落 host:port。
 struct BoundDesktop: Codable, Identifiable, Equatable {
     let scheme: String
     let host: String
     let port: Int
     let addedAt: Date
     var updatedAt: Date
+    var name: String?
 
     var id: String { "\(host):\(port)" }
-    var label: String { "\(host):\(port)" }
+    /// 网络地址（副标题/详情用）
+    var address: String { "\(host):\(port)" }
+    /// 展示名：优先电脑用户名，未连过时回落地址
+    var label: String {
+        if let name, !name.isEmpty { return name }
+        return address
+    }
 }

@@ -6,7 +6,8 @@ import Security
 enum KeychainStore {
     private static let service = "io.astra.mobile.desktop"
 
-    static func save(secret: String, account: String) {
+    @discardableResult
+    static func save(secret: String, account: String) -> Bool {
         let data = Data(secret.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -14,12 +15,14 @@ enum KeychainStore {
             kSecAttrAccount as String: account,
         ]
         let update: [String: Any] = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = data
-            SecItemAdd(add as CFDictionary, nil)
+            status = SecItemAdd(add as CFDictionary, nil)
         }
+        astraLog("keychain save", account, "status", status)
+        return status == errSecSuccess
     }
 
     static func load(account: String) -> String? {

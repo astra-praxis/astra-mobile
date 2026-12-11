@@ -47,8 +47,10 @@ http(s)://<host>:<port>/m#<SECRET>
 
 - `GET /api/ws?ticket=<一次性票据>`
 - 桌面端把 Agent 运行事件镜像推给**所有**连接（页面与壳各持一条互不冲突）
-- 事件（壳与页面共用）：`hello`（sessions/queue/config/current/scope）、
+- 事件（壳与页面共用）：`hello`（sessions/queue/config/current/scope/machine）、
   `view`、`queue`、`config`、`toast`、`run-settled`、`agent-event` 等
+- `hello.machine`：`{user, host}`，桌面端操作系统用户名与主机名；
+  手机端据此把已绑定桌面端的显示名设为用户名（`host:port` 仅作副标题/地址）
 - 命令：`send`（session_id 为 null 即发进新对话）、`queue_reorder`、
   `queue_remove`、`set_model`、`set_thinking`、`set_auto_mode`、
   审批/提问处置 —— 壳的输入条/队列/配置面板全部复用这些命令，协议层零新增
@@ -61,6 +63,22 @@ http(s)://<host>:<port>/m#<SECRET>
 |---|---|
 | WebView 内页面 | 仅消息流渲染（markdown/工具卡/提问/审批弹卡） |
 | 壳原生 | 顶栏（标题/队列角标/新对话）、左抽屉（搜索+历史+用户入口）、输入条、队列面板、配置面板（思考/模型/放权/本机名称） |
+
+## 4.2 项目文件与目录（fs\_\* 命令）
+
+手机端「PC 文件」「PC 目录」经桥转发到桌面既有文件能力。均为请求/应答对，
+携带 `req_id`（广播应答，多设备按 id 各自认领）；桌面未打开项目时返回 `error`。
+
+| 手机 → 桌面 | 桌面 → 手机 | 说明 |
+|---|---|---|
+| `{type:"fs_files", req_id}` | `{type:"fs_files_result", req_id, project, files[], error?}` | 列出当前项目文件（相对路径） |
+| `{type:"fs_read", req_id, path}` | `{type:"fs_read_result", req_id, path, content, error?}` | 读取项目内单个文本（限 256KB、路径不出项目） |
+| `{type:"fs_dirs", req_id}` | `{type:"fs_dirs_result", req_id, project, dirs[], error?}` | 列可切换目录：`{name, path, recent, current}` |
+| `{type:"fs_set_dir", req_id, path}` | `{type:"fs_set_dir_result", req_id, project, error?}` | 切换项目根（空草稿原地改绑，有内容自动开新会话） |
+
+安全边界（桌面端强制）：`fs_set_dir` 只接受 `fs_dirs` 返回的候选路径
+（工作空间项目 + 最近使用 + 当前目录），手机不能把 Agent 指到任意目录；
+运行中拒绝切换。
 
 ## 5. Scope（服务端强制）
 

@@ -1,8 +1,31 @@
 import SwiftUI
+import UIKit
+
+/// 文档排版刻度：统一正文/标题/代码的字号与行距，避免行内粗体另起字号导致“不精致”
+enum MarkdownType {
+    /// 文档阅读字体：衬线（拉丁 New York / 中文宋体）。
+    /// 想换回系统无衬线字体，改成 false 即可（无需动其他地方）。
+    static let useSerif = true
+    private static var design: Font.Design { useSerif ? .serif : .default }
+
+    static let bodySize: CGFloat = 16
+    static let body = Font.system(size: bodySize, design: design)
+    static let bodySemibold = Font.system(size: bodySize, weight: .semibold, design: design)
+    static let bodyItalic = Font.system(size: bodySize, design: design).italic()
+    static let inlineCode = Font.system(size: 14, design: .monospaced)
+    static let codeBlock = Font.system(size: 13, design: .monospaced)
+    static let h1 = Font.system(size: 20, weight: .semibold, design: design)
+    static let h2 = Font.system(size: 17.5, weight: .semibold, design: design)
+    static let h3 = Font.system(size: 15.5, weight: .semibold, design: design)
+    /// 中文长文需要更大的行距（系统默认行高约 1.2）
+    static let lineSpacing: CGFloat = 6
+    static let blockSpacing: CGFloat = 10
+}
 
 // MARK: - 轻量 Markdown 渲染
 // 与桌面端手机页 renderAssistantText 同一子集：``` 围栏代码 / # 标题 / - 1. 列表 /
-// > 引用 / --- 分隔线；行内：`code`、**粗体**、__粗体__、*斜体*、_斜体_。
+// > 引用 / --- 分隔线；行内：`code`、**粗体**、__粗体__、*斜体*、_斜体_、
+// [链接](url)、~~删除线~~。
 // 手写解析零依赖，流式期间未闭合语法按普通文本显示，闭合后自动成形。
 
 enum MarkdownBlock {
@@ -142,9 +165,10 @@ enum MarkdownParser {
         flush()
     }
 
-    // 与手机页同款的行内定界正则：`code` / **b** / __b__ / *i* / _i_
+    // 与手机页同款的行内定界正则：`code` / **b** / __b__ / *i* / _i_ / [text](url) / ~~s~~
+    // 组序：1-2 代码、3-4 粗体、5-6 斜体、7-8 链接、9 删除线
     static let inlineRE = try! NSRegularExpression(
-        pattern: "(`+)([^`]*?)\\1|\\*\\*([^*]+?)\\*\\*|__([^_]+?)__|\\*([^*\\n]+?)\\*|_([^_\\n]+?)_")
+        pattern: "(`+)([^`]*?)\\1|\\*\\*([^*]+?)\\*\\*|__([^_]+?)__|\\*([^*\\n]+?)\\*|_([^_\\n]+?)_|\\[([^\\]\\n]+?)\\]\\(([^)\\s]+?)\\)|~~([^~\\n]+?)~~")
     // 组 1 = 井号数量（层级），组 2 = 标题正文；两个分组缺一不可，读取组号越界会抛异常闪退
     private static let headRE = try! NSRegularExpression(pattern: "^(#{1,6})\\s+(.+)$")
     private static let hrRE = try! NSRegularExpression(pattern: "^\\s*(-{3,}|\\*{3,}|_{3,})\\s*$")
@@ -173,20 +197,34 @@ enum MarkdownInline {
                 guard let r = m.groupRange(i), let idx = Range(r, in: text) else { return "" }
                 return String(text[idx])
             }
-            // 组 2 = 行内代码（可为空）；组 3/4 = 粗体；组 5/6 = 斜体
+            // 组 2 = 行内代码（可为空）；组 3/4 = 粗体；组 5/6 = 斜体；7/8 = 链接；9 = 删除线
             if m.groupRange(2) != nil {
                 var code = AttributedString(capture(2))
-                code.font = .system(.callout, design: .monospaced)
-                code.backgroundColor = .init(.secondarySystemBackground)
+                code.font = MarkdownType.inlineCode
+                code.backgroundColor = Color.primary.opacity(0.07)
                 out.append(code)
             } else if let boldRange = firstNonNotFound(m, groups: 3, 4), let r = Range(boldRange, in: text) {
                 var bold = AttributedString(String(text[r]))
-                bold.font = .body.bold()
+                bold.font = MarkdownType.bodySemibold
                 out.append(bold)
             } else if let emRange = firstNonNotFound(m, groups: 5, 6), let r = Range(emRange, in: text) {
                 var em = AttributedString(String(text[r]))
-                em.font = .body.italic()
+                em.font = MarkdownType.bodyItalic
                 out.append(em)
+            } else if m.groupRange(7) != nil, m.groupRange(8) != nil {
+                let label = capture(7)
+                let urlText = capture(8)
+                var link = AttributedString(label)
+                if let url = URL(string: urlText) {
+                    link.link = url
+                    link.foregroundColor = .accentColor
+                    link.underlineStyle = .single
+                }
+                out.append(link)
+            } else if let strikeRange = firstNonNotFound(m, groups: 9), let r = Range(strikeRange, in: text) {
+                var strike = AttributedString(String(text[r]))
+                strike.strikethroughStyle = .single
+                out.append(strike)
             } else {
                 // 不应发生（正则命中必有一个备选组）；原样输出防丢字
                 out.append(plain(ns.substring(with: m.range)))
@@ -215,10 +253,14 @@ enum MarkdownInline {
 
 struct MarkdownText: View {
     let text: String
+    /// 解析结果缓存（引用型，不参与 SwiftUI 观察）：父视图频繁重建时
+    /// （会话切换、流式节流发布等）同一段 Markdown 不重复解析
+    @State private var cache = MarkdownParseCache()
+
+    private var blocks: [MarkdownBlock] { cache.blocks(for: text) }
 
     var body: some View {
-        let blocks = MarkdownParser.parse(text)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: MarkdownType.blockSpacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
@@ -229,69 +271,147 @@ struct MarkdownText: View {
     private func blockView(_ block: MarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let text):
-            switch level {
-            case 1: inlineText(text).font(.title2.bold())
-            case 2: inlineText(text).font(.title3.bold())
-            default: inlineText(text).font(.headline)
+            Group {
+                switch level {
+                case 1: inlineText(text).font(MarkdownType.h1)
+                case 2: inlineText(text).font(MarkdownType.h2)
+                default: inlineText(text).font(MarkdownType.h3)
+                }
             }
+            .lineSpacing(3)
+            .padding(.top, level > 1 ? 2 : 4)
         case .paragraph(let text):
             inlineText(text)
+                .font(MarkdownType.body)
+                .lineSpacing(MarkdownType.lineSpacing)
         case .bullet(let items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(.secondary)
+                        Text("•")
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color.accentColor.opacity(0.7))
                         inlineText(item)
+                            .font(MarkdownType.body)
+                            .lineSpacing(5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         case .ordered(let items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.marker + ".")
-                            .font(.callout.monospacedDigit())
+                            .font(.system(size: 15, design: .rounded).monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 16, alignment: .trailing)
                         inlineText(item.text)
+                            .font(MarkdownType.body)
+                            .lineSpacing(5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         case .quote(let lines):
-            HStack(alignment: .top, spacing: 8) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.secondary.opacity(0.4))
-                    .frame(width: 3)
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        inlineText(line).foregroundStyle(.secondary)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    inlineText(line)
+                        .font(MarkdownType.body)
+                        .lineSpacing(5)
+                        .foregroundStyle(.secondary)
                 }
+            }
+            .padding(.vertical, 7)
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.035),
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(alignment: .leading) {
+                // 左侧强调条：高度随文字块收缩，不再把整块拉高
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.accentColor.opacity(0.35))
+                    .frame(width: 3)
+                    .padding(.vertical, 8)
+                    .padding(.leading, 5)
             }
         case .code(let lang, let body):
-            VStack(alignment: .leading, spacing: 0) {
-                if !lang.isEmpty {
-                    Text(lang)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.tertiarySystemBackground))
-                }
-                Text(body)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .background(Color(.secondarySystemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            CodeBlockView(lang: lang, code: body)
         case .hr:
-            Divider()
+            Divider().padding(.vertical, 2)
         }
     }
 
     private func inlineText(_ s: String) -> some View {
         Text(MarkdownInline.attributed(s))
+    }
+}
+
+/// 单实例解析缓存：同一文本只解析一次
+private final class MarkdownParseCache {
+    private var key = "\u{0}"
+    private var value: [MarkdownBlock] = []
+
+    func blocks(for text: String) -> [MarkdownBlock] {
+        if key == text { return value }
+        let parsed = MarkdownParser.parse(text)
+        key = text
+        value = parsed
+        return parsed
+    }
+}
+
+/// 代码块：语言标签 + 一键复制；等宽字体、横向可滚（长行不折成面条）
+private struct CodeBlockView: View {
+    let lang: String
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(lang.isEmpty ? "code" : lang)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        Text(copied ? "已复制" : "复制")
+                    }
+                    .font(.system(.caption2, design: .rounded))
+                    .foregroundStyle(copied ? Color.green : Color.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color(.tertiarySystemBackground))
+            Divider().opacity(0.4)
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(MarkdownType.codeBlock)
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 }

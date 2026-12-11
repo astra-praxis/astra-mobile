@@ -35,9 +35,21 @@ final class DesktopStore: ObservableObject {
                              host: target.host,
                              port: target.port,
                              addedAt: now,
-                             updatedAt: now))
+                             updatedAt: now,
+                             name: nil))
         }
         currentID = target.identifier
+        persist()
+    }
+
+    /// hello.machine 回报的桌面显示名（电脑用户名 / hostname）——仅更新展示名并落盘，
+    /// 供列表/顶栏/设置页显示；取不到时传 nil 回落 host:port
+    func setName(_ name: String?, for id: String) {
+        guard let idx = desktops.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        guard desktops[idx].name != value else { return }
+        desktops[idx].name = value
         persist()
     }
 

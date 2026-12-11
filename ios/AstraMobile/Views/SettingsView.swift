@@ -1,25 +1,46 @@
 import SwiftUI
 
-/// 「用户」入口（暂为设置 + 绑定信息；账号体系后续提供）
-struct UserSheet: View {
+/// 「设置」整页（从左侧抽屉的「用户」进入）。
+/// 不是底部弹框：整页从右侧横向滑入/滑出（由 AppShellView 驱动 offset），
+/// 支持右滑跟手返回；版式对齐 DeepSeek iOS 设置页：白底分组列表、黑字灰值、
+/// 居中标题 + 左上返回箭头。
+struct SettingsView: View {
     @EnvironmentObject var store: ShellStore
     @EnvironmentObject var desktops: DesktopStore
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var watchConfig: WatchConfigStore
 
     @State private var confirmUnbind = false
+    /// 扫码从本页自身再叠一层（相机是全屏模态）：设置页不是 sheet，
+    /// 这里用嵌套 sheet 呈现扫描器不会和其他模态争 presenter
+    @State private var showScannerHere = false
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            header
             Form {
                 Section("绑定信息") {
                     LabeledRow(label: "桌面端", value: store.desktop.label)
+                    if store.desktop.label != store.desktop.address {
+                        LabeledRow(label: "地址", value: store.desktop.address)
+                    }
                     LabeledRow(label: "设备密钥", value: fingerprint)
                     LabeledRow(label: "权限范围", value: scopeText)
                     LabeledRow(label: "连接", value: connText)
                 }
 
-                Section("设置") {
+                BoundDesktopsSection()
+
+                Section {
+                    actionRow("扫码添加桌面端", icon: "qrcode.viewfinder") {
+                        showScannerHere = true
+                    }
+                    Text("可绑定多台桌面端，扫码后自动切换过去；已绑定的不会丢失。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section {
                     HStack {
                         Text("本机名称")
                         Spacer()
@@ -29,6 +50,8 @@ struct UserSheet: View {
                     Text("多设备扫同一码时，发送的消息会标注此名称。可在「模型与思考」面板修改。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } header: {
+                    Text("常规")
                 }
 
                 Section {
@@ -40,10 +63,8 @@ struct UserSheet: View {
                     Text("本机实际使用：\(resolvedVoiceName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button {
+                    actionRow("试听当前音色", icon: "speaker.wave.2") {
                         store.tts.speak("你好，这是当前朗读音色的试听。切换音色后再听一次，就能听出区别。")
-                    } label: {
-                        Label("试听当前音色", systemImage: "speaker.wave.2")
                     }
                 } header: {
                     Text("朗读")
@@ -51,32 +72,93 @@ struct UserSheet: View {
                     Text("四款均为普通话，按本机已安装声音排列。想多几款：系统设置 › 辅助功能 › 朗读内容 › 声音 下载后回到这里即可选到。开启顶栏朗读开关后，agent 回复完成时自动朗读。")
                 }
 
+                WatchSection()
+
                 Section {
-                    Button {
-                        appState.showScanner = true
-                    } label: {
-                        Label("重新扫码绑定", systemImage: "qrcode.viewfinder")
-                    }
                     Button(role: .destructive) {
                         confirmUnbind = true
                     } label: {
-                        Label("解除绑定（删除本机密钥）", systemImage: "link.badge.plus")
+                        HStack {
+                            Text("解除绑定（删除本机密钥）")
+                            Spacer()
+                        }
                     }
                 }
 
-                WatchSection()
-            }
-            .navigationTitle("用户")
-            .navigationBarTitleDisplayMode(.inline)
-            .alert("解除绑定？", isPresented: $confirmUnbind) {
-                Button("解除", role: .destructive) {
-                    desktops.remove(store.desktop.id)
+                Section {
+                    HStack {
+                        Spacer()
+                        Text("Astra Mobile v\(appVersion)")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                        Spacer()
+                    }
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将删除本机保存的设备密钥；桌面端密钥不受影响，可重新扫码绑定。")
+                .listRowBackground(Color.clear)
+            }
+            .scrollContentBackground(.hidden)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .alert("解除绑定？", isPresented: $confirmUnbind) {
+            Button("解除", role: .destructive) {
+                desktops.remove(store.desktop.id)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除本机保存的设备密钥；桌面端密钥不受影响，可重新扫码绑定。")
+        }
+        .sheet(isPresented: $showScannerHere) {
+            ScanSheet()
+        }
+    }
+
+    /// 顶部：左上返回箭头 + 居中标题（整页导航的形态，不是底部弹框的拖拽条）
+    private var header: some View {
+        ZStack {
+            Text("设置")
+                .font(.system(size: 17, weight: .semibold))
+            HStack {
+                Button {
+                    appState.showSettings = false
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回")
+                Spacer()
             }
         }
+        .padding(.horizontal, 16)
+        .frame(height: 46)
+    }
+
+    /// 操作行：黑字 + 灰图标 + 右箭头，不吃系统按钮的强调色
+    private func actionRow(_ title: String, icon: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
     }
 
     private var resolvedVoiceName: String {
@@ -161,8 +243,17 @@ private struct WatchSection: View {
             Button {
                 link.resync()
             } label: {
-                Label("重新同步到手表", systemImage: "arrow.triangle.2.circlepath")
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22)
+                    Text("重新同步到手表")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
             }
+            .buttonStyle(.plain)
         } header: {
             Label("Apple Watch", systemImage: "applewatch")
         } footer: {

@@ -4,13 +4,15 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var store: DesktopStore
     @EnvironmentObject var appState: AppState
-    @State private var bindError: String?
 
     var body: some View {
         Group {
             if let desktop = store.current,
                KeychainStore.load(account: desktop.id) != nil {
+                // id 必须挂在 DesktopRoot 上：切换桌面（currentID 变化）时让整个壳重建，
+                // 否则 @StateObject 的 ShellStore 会继续连着旧桌面（内部 .id 只能重建子视图）
                 DesktopRoot(desktop: desktop)
+                    .id(desktop.id)
             } else {
                 WelcomeView()
             }
@@ -18,26 +20,13 @@ struct RootView: View {
         .sheet(isPresented: $appState.showScanner) {
             ScanSheet()
         }
-        .alert("无法绑定",
-               isPresented: Binding(get: { bindError != nil },
-                                    set: { if !$0 { bindError = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(bindError ?? "")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .bindFailed)) { notification in
-            bindError = notification.object as? String ?? "二维码内容不是 Astra 绑定链接"
-        }
     }
-}
-
-extension Notification.Name {
-    static let bindFailed = Notification.Name("bindFailed")
 }
 
 /// 单个已绑定桌面的壳根：创建并持有该桌面的 ShellStore
 struct DesktopRoot: View {
     @StateObject private var shell: ShellStore
+    @EnvironmentObject private var desktops: DesktopStore
     private let desktop: BoundDesktop
 
     init(desktop: BoundDesktop) {
@@ -58,13 +47,22 @@ struct DesktopRoot: View {
                     shell.rebind(secret: secret)
                 }
             }
+            // hello 回报的电脑用户名 → 回写绑定项显示名（列表/顶栏/设置页同步）
+            .onChange(of: shell.machine) { machine in
+                if let name = machine?.displayName {
+                    desktops.setName(name, for: desktop.id)
+                }
+            }
     }
 }
 
-/// 扫码 sheet：识别成功即绑定并进入对话页
+/// 扫码 sheet：识别成功即绑定并进入对话页。
+/// 作为 sheet 可嵌套在其他 sheet（用户页）之上；失败提示也在这里就地弹，
+/// 不再借 NotificationCenter 回到根视图——否则 alert 同样会被上层 sheet 压住。
 struct ScanSheet: View {
     @EnvironmentObject var store: DesktopStore
     @Environment(\.dismiss) private var dismiss
+    @State private var bindError: String?
 
     var body: some View {
         ScanView { code in
@@ -72,13 +70,18 @@ struct ScanSheet: View {
                 store.bind(target)
                 dismiss()
             } else {
-                NotificationCenter.default.post(
-                    name: .bindFailed,
-                    object: "二维码内容不是 Astra 绑定链接：\n\(code)")
+                bindError = "二维码内容不是 Astra 绑定链接：\n\(code)"
             }
         } onCancel: {
             dismiss()
         }
         .ignoresSafeArea()
+        .alert("无法绑定",
+               isPresented: Binding(get: { bindError != nil },
+                                    set: { if !$0 { bindError = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(bindError ?? "")
+        }
     }
 }

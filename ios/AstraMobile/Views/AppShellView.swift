@@ -1,14 +1,19 @@
 import SwiftUI
+import UIKit
 
 /// 应用主壳：环境光背景 + 全屏消息流 + 悬浮玻璃顶栏/输入卡 + 左侧负一屏。
-/// 内容从顶栏与输入条底下滚过（scroll-under）。
-/// 负一屏为进度驱动（0→1）：贴边全高、占屏宽 85%、与主界面同底色，
-/// 与主屏等速推移（同一根弹簧，像两页相邻的纸推来推去，无暗化遮罩）：
-/// 左缘右滑跟手拉出，露出的主屏右缘点按收起，松手按甩动意图/过半判定落点。
+/// 交互（浮岛抽屉）：负一屏是一张悬浮圆角卡片（四周留边 + 投影），从左侧滑入；
+/// 主页面不再整页推走，只在原地轻微压暗/收边（保留当前阅读位置的感觉）；
+/// 开合带 soft 触感反馈，弹簧略带回弹。
+/// 拖拽仍为进度驱动（0→1）：左缘右滑拉出，主屏右缘点按/向左甩动收起。
 struct AppShellView: View {
     @EnvironmentObject var store: ShellStore
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var desktops: DesktopStore
     @Environment(\.scenePhase) private var scenePhase
+    /// 减弱动态效果（系统辅助功能）：关闭位移/缩放，只保留压暗与滑入
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motionFactor: CGFloat { reduceMotion ? 0 : 1 }
 
     /// 负一屏进度 0(关)→1(开)：拖动中逐帧跟手，松手后弹簧落到端点
     @State private var drawerProgress: CGFloat = 0
@@ -17,6 +22,10 @@ struct AppShellView: View {
     @State private var dragBase: CGFloat?
     @State private var dragHorizontal: Bool?
 
+    /// 设置页跟手返回：横向位移（0 = 完全展示，width = 已滑出）
+    @State private var settingsDrag: CGFloat = 0
+    @State private var settingsDragHorizontal: Bool?
+
     var body: some View {
         GeometryReader { geo in
             let panelWidth = geo.size.width * 0.85
@@ -24,13 +33,18 @@ struct AppShellView: View {
                 AmbientBackground()
 
                 ZStack(alignment: .leading) {
-                    // 主屏与负一屏等速推移：开 = 整体右移一个屏宽的 85%；
-                    // 同时微微缩小 + 长出圆角，负一屏（背景层）从主屏身后露出；
-                    // 交界处不画线不投影，层级感只靠主屏的圆弧边框
+                    // 主屏：浮岛抽屉展开时只轻微压暗 + 收边（不整页推走），
+                    // 让“左卡片浮起、主屏沉下去”的层次直接可见。
+                    // 性能：只用位移/缩放/压暗（均为合成层变换）；不做逐帧高斯模糊与
+                    // 动画圆角裁剪——两者都需要每帧重建离屏缓冲，是老机型拖拽卡顿的主因。
                     mainContent(geo.safeAreaInsets)
-                        .offset(x: panelWidth * drawerProgress)
-                        .scaleEffect(1 - 0.06 * drawerProgress)
-                        .clipShape(RoundedRectangle(cornerRadius: 28 * drawerProgress, style: .continuous))
+                        .offset(x: panelWidth * 0.06 * drawerProgress * motionFactor)
+                        .scaleEffect(1 - 0.015 * drawerProgress * motionFactor)
+                        .overlay {
+                            Color.black.opacity(0.34 * drawerProgress)
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                        }
 
                     // 左缘手势条：屏幕左缘右滑，负一屏跟手拉出
                     Color.clear
@@ -56,11 +70,31 @@ struct AppShellView: View {
                                searchMode: $drawerSearchMode,
                                insets: geo.safeAreaInsets)
                         .simultaneousGesture(edgeDrag(width: panelWidth))   // 本体上左滑也能收（与 List 纵向滚动方向竞争）
-                        .offset(x: drawerSearchMode ? 0 : (drawerProgress - 1) * panelWidth)
+                        // 浮岛卡片：自身圆角 + 发丝边 + 随进度加深的投影
+                        // 投影半径固定、只变透明度（合成层属性，不逐帧重算模糊）
+                        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                        )
+                        .shadow(color: .black.opacity(0.16 * drawerProgress), radius: 18, x: 8, y: 4)
+                        .padding(.leading, drawerSearchMode ? 0 : 10)
+                        .padding(.vertical, drawerSearchMode ? 0 : 10)
+                        .offset(x: drawerSearchMode ? 0 : (drawerProgress - 1) * (panelWidth + 10))
+                        .offset(x: drawerSearchMode ? (drawerProgress - 1) * geo.size.width : 0)
                         .allowsHitTesting(drawerProgress > 0.02)
                         .zIndex(3)
+
+                    // 设置页：整页从右侧滑入（非底部弹框），右滑可跟手返回；
+                    // 常驻挂载保证滑出/滑入连续，隐藏时不受手势命中
+                    SettingsView()
+                        .offset(x: appState.showSettings ? settingsDrag : geo.size.width)
+                        .allowsHitTesting(appState.showSettings)
+                        .simultaneousGesture(settingsDragGesture(width: geo.size.width))
+                        .zIndex(4)
                 }
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: appState.showSettings)
         }
         .sheet(isPresented: $store.showQueue) { QueueSheet() }
         .sheet(isPresented: $store.showConfig) { ConfigSheet() }
@@ -79,10 +113,19 @@ struct AppShellView: View {
         .onAppear {
             store.start()
             #if DEBUG
-            // 模拟器截图/调试钩子：启动直接展开负一屏
+            // 模拟器截图/调试钩子：启动直接展开负一屏 / 打开设置页
             if ProcessInfo.processInfo.arguments.contains("-mockOpenPanel") {
                 drawerProgress = 1
                 store.refreshSessions()
+            }
+            if ProcessInfo.processInfo.arguments.contains("-mockOpenUser") {
+                appState.showSettings = true
+            }
+            if ProcessInfo.processInfo.arguments.contains("-mockSessions") {
+                store.seedMockSessionsForPreview()
+            }
+            if ProcessInfo.processInfo.arguments.contains("-mockMarkdown") {
+                store.startMockMarkdownPreview()
             }
             #endif
         }
@@ -122,19 +165,52 @@ struct AppShellView: View {
         // 甩动意图优先（预测位移超过阈值），否则看过没过半程
         let predicted = v.predictedEndTranslation.width
         let shouldOpen = abs(predicted) > 70 ? predicted > 0 : drawerProgress > 0.5
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.87)) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.85)) {
             drawerProgress = shouldOpen ? 1 : 0
         }
+        drawerHaptic(open: shouldOpen)
         if shouldOpen { store.refreshSessions() }
     }
 
     private func openDrawer() {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.87)) { drawerProgress = 1 }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.84)) { drawerProgress = 1 }
+        drawerHaptic(open: true)
         store.refreshSessions()
     }
 
     private func closeDrawer() {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { drawerProgress = 0 }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { drawerProgress = 0 }
+        drawerHaptic(open: false)
+    }
+
+    /// 开合触感反馈：轻、短促，不喧宾夺主
+    private func drawerHaptic(open: Bool) {
+        DrawerFeedback.shared.fire(open: open)
+    }
+
+    /// 设置页右滑返回：首帧判横向轴，纵向交给 Form 滚动；甩动意图优先，否则看过没过三分之一
+    private func settingsDragGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 16, coordinateSpace: .global)
+            .onChanged { v in
+                guard appState.showSettings else { return }
+                if settingsDragHorizontal == nil {
+                    settingsDragHorizontal = abs(v.translation.width) >= abs(v.translation.height)
+                }
+                guard settingsDragHorizontal == true else { return }
+                settingsDrag = min(max(0, v.translation.width), width)
+            }
+            .onEnded { v in
+                defer { settingsDragHorizontal = nil }
+                guard appState.showSettings, settingsDragHorizontal == true else { return }
+                let predicted = v.predictedEndTranslation.width
+                let shouldClose = abs(predicted) > 80 ? predicted > 0 : settingsDrag > width * 0.33
+                if shouldClose {
+                    appState.showSettings = false
+                    settingsDrag = 0
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { settingsDrag = 0 }
+                }
+            }
     }
 
     /// DrawerView 只认 Bool：>0.5 视为开，置 false 即弹簧收起
@@ -201,8 +277,35 @@ struct AppShellView: View {
 
             Spacer(minLength: 8)
 
+            desktopMenu
+        }
+    }
+
+    /// 桌面端切换菜单：状态胶囊即入口——绑了多台桌面（client）时可一键切换，
+    /// 底部固定「扫码添加」；切换后 RootView 以新桌面重建整个壳
+    private var desktopMenu: some View {
+        Menu {
+            ForEach(desktops.desktops) { desktop in
+                Button {
+                    desktops.select(desktop.id)
+                } label: {
+                    if desktop.id == desktops.currentID {
+                        Label(desktop.label, systemImage: "checkmark")
+                    } else {
+                        Text(desktop.label)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                appState.showScanner = true
+            } label: {
+                Label("扫码添加桌面端", systemImage: "qrcode.viewfinder")
+            }
+        } label: {
             statusPill
         }
+        .accessibilityLabel("切换桌面端")
     }
 
     /// 朗读开关：关→开（agent 回复完成自动朗读）；朗读中点按停止本次；开→关
@@ -242,6 +345,9 @@ struct AppShellView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .fixedSize()
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
@@ -270,6 +376,7 @@ struct AppShellView: View {
 
 struct DrawerView: View {
     @EnvironmentObject var store: ShellStore
+    @EnvironmentObject var appState: AppState
     @Binding var isOpen: Bool
     let width: CGFloat
     /// 搜索态由壳层持有：宽度/偏移要跟着切到全屏
@@ -278,7 +385,6 @@ struct DrawerView: View {
     let insets: EdgeInsets
 
     @State private var query = ""
-    @State private var showUser = false
     @FocusState private var searchFocused: Bool
 
     private var trimmedQuery: String {
@@ -327,8 +433,8 @@ struct DrawerView: View {
             // 同一张环境光壁纸：负一屏与主界面共底色，像同一张屏的左右两页
             AmbientBackground()
         }
-        .overlay { SafeAreaVeil(insets: insets) }   // 顶/底安全区磨砂：与主屏同一观感
-        .sheet(isPresented: $showUser) { UserSheet() }
+        // 浮岛卡片常规态已内缩安全区，不再叠磨砂垫层；搜索态全屏时保留
+        .overlay { if searchMode { SafeAreaVeil(insets: insets) } }
         .onAppear {
             store.refreshSessions()
         }
@@ -374,13 +480,21 @@ struct DrawerView: View {
     /// 常规页：历史会话列表 + 用户入口
     private var historyPage: some View {
         VStack(spacing: 0) {
-            Text("历史会话")
-                .font(.system(.caption2, design: .rounded).weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-                .padding(.bottom, 4)
+            HStack(alignment: .firstTextBaseline) {
+                Text("历史会话")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .tracking(0.5)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !filtered.isEmpty {
+                    Text("\(filtered.count)")
+                        .font(.system(.caption2, design: .rounded))
+                        .foregroundStyle(.quaternary)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
 
             if filtered.isEmpty {
                 emptyState(icon: "clock.arrow.circlepath",
@@ -391,26 +505,37 @@ struct DrawerView: View {
 
             Divider().opacity(0.5)
             Button {
-                showUser = true
+                appState.showSettings = true
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "person.circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Color.accentColor)
-                    Text("用户")
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                    Spacer()
+                    ZStack {
+                        Circle().fill(GlassTokens.brandGradient)
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 32, height: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("用户")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text(store.desktop.label)
+                            .font(.system(.caption2, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 6)
+            .padding(.bottom, 4)
         }
     }
 
@@ -454,7 +579,7 @@ struct DrawerView: View {
         .glassCapsuleButton()
     }
 
-    /// 分组列表：Section 头是时间桶名（今天 / 昨天 / 7天内 / 30天内 / 历史）
+    /// 分组列表：Section 头是时间桶名（今天 / 昨天 / 7天内 / 30天内 / 历史）+ 条数
     private func sessionList(_ groups: [(title: String, items: [SessionMeta])]) -> some View {
         List {
             ForEach(groups, id: \.title) { group in
@@ -463,12 +588,18 @@ struct DrawerView: View {
                         sessionRow(session)
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 14))
+                            .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
                     }
                 } header: {
-                    Text(group.title)
-                        .font(.system(.caption2, design: .rounded).weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(group.title)
+                        Spacer()
+                        Text("\(group.items.count)")
+                            .foregroundStyle(.quaternary)
+                    }
+                    .font(.system(.caption2, design: .rounded).weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .textCase(nil)
                 }
             }
         }
@@ -503,38 +634,106 @@ struct DrawerView: View {
 
     private func sessionRow(_ session: SessionMeta) -> some View {
         let isCurrent = session.id == currentSessionIdForMark
+        let isRunning = store.runningSessionIds.contains(session.id)
         return Button {
             store.openSession(session.id)
             close()
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(session.title)
-                    .font(.callout.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    if let date = session.updatedAtDate {
-                        Text(date, style: .relative)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    if store.isRunningCurrent && isCurrent {
-                        PulseDots().scaleEffect(0.7)
-                        Text("执行中")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
+            HStack(spacing: 10) {
+                sessionGlyph(isCurrent: isCurrent)
+                VStack(alignment: .leading, spacing: 4) {
+                    titleText(session)
+                        .font(.system(size: 15, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    metaRow(session, isRunning: isRunning)
                 }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                isCurrent ? Color.accentColor.opacity(0.10) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .padding(.vertical, 9)
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isCurrent ? Color.accentColor.opacity(0.09) : Color.clear)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.accentColor.opacity(isCurrent ? 0.16 : 0), lineWidth: 1)
+                    )
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SessionRowButtonStyle())
+    }
+
+    /// 会话图标块：当前会话用品牌渐变实心，其余用极浅强调色底
+    private func sessionGlyph(isCurrent: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isCurrent ? AnyShapeStyle(GlassTokens.brandGradient)
+                                : AnyShapeStyle(Color.accentColor.opacity(0.10)))
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isCurrent ? Color.white : Color.accentColor)
+        }
+        .frame(width: 34, height: 34)
+    }
+
+    /// 副信息行：时间 · 项目徽标 · 执行中
+    private func metaRow(_ session: SessionMeta, isRunning: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let date = session.updatedAtDate {
+                Text(SessionTimeFormat.text(date))
+                    .font(.system(.caption2, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+            if let project = session.projectName, !project.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 8, weight: .semibold))
+                    Text(project)
+                        .font(.system(.caption2, design: .rounded))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+            }
+            if isRunning {
+                HStack(spacing: 3) {
+                    PulseDots().scaleEffect(0.6)
+                    Text("执行中")
+                        .font(.system(.caption2, design: .rounded))
+                        .foregroundStyle(.orange)
+                }
+                .transition(.opacity)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    /// 标题：搜索态下高亮命中的关键词
+    private func titleText(_ session: SessionMeta) -> Text {
+        let q = trimmedQuery
+        guard !q.isEmpty else { return Text(session.title) }
+        var out = Text("")
+        var rest = Substring(session.title)
+        while let r = rest.range(of: q, options: .caseInsensitive) {
+            out = out + Text(rest[..<r.lowerBound])
+                      + Text(rest[r]).foregroundColor(.accentColor).bold()
+            rest = rest[r.upperBound...]
+        }
+        return out + Text(rest)
+    }
+
+    private struct SessionRowButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .opacity(configuration.isPressed ? 0.85 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        }
     }
 
     private var currentSessionIdForMark: String? {
@@ -543,5 +742,51 @@ struct DrawerView: View {
 
     private func close() {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { isOpen = false }
+    }
+}
+
+/// 抽屉开合触感：复用同一个 generator 并先 prepare，
+/// 避免每次开合都新建（新建后立刻触发容易丢触感，也有分配开销）
+private final class DrawerFeedback {
+    static let shared = DrawerFeedback()
+    private let soft = UIImpactFeedbackGenerator(style: .soft)
+    private let light = UIImpactFeedbackGenerator(style: .light)
+
+    func fire(open: Bool) {
+        let generator = open ? soft : light
+        generator.prepare()
+        generator.impactOccurred(intensity: open ? 0.7 : 0.5)
+    }
+}
+
+/// 历史会话的时间文案：今天/昨天带时分，7 天内带星期，更早只给日期
+private enum SessionTimeFormat {
+    static let hm: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
+    }()
+    static let weekdayHM: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "EEE HH:mm"
+        return f
+    }()
+    static let monthDay: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "M月d日"; return f
+    }()
+    static let yearMonthDay: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "yyyy年M月d日"; return f
+    }()
+
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDateInToday(date) { return "今天 " + hm.string(from: date) }
+        if calendar.isDateInYesterday(date) { return "昨天 " + hm.string(from: date) }
+        let days = calendar.dateComponents([.day],
+                                           from: calendar.startOfDay(for: date),
+                                           to: calendar.startOfDay(for: now)).day ?? 99
+        if days >= 0 && days < 7 { return weekdayHM.string(from: date) }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return monthDay.string(from: date)
+        }
+        return yearMonthDay.string(from: date)
     }
 }

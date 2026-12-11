@@ -24,6 +24,8 @@ final class ShellStore: ObservableObject {
     @Published private(set) var pickedNew = false
     @Published private(set) var scopedSessionId: String?   // scope=one 时锁定
     @Published private(set) var runningSessionIds: Set<String> = []
+    /// 桌面机标识（hello.machine）：用户名作绑定显示名，host 作副标题
+    @Published private(set) var machine: DesktopMachine?
     @Published private(set) var toast: String?
     @Published var showQueue = false
     @Published var showConfig = false
@@ -68,6 +70,9 @@ final class ShellStore: ObservableObject {
     private var fsReqSeq: UInt64 = 0
     private var fsFilesCallbacks: [UInt64: (String?, [String], String?) -> Void] = [:]
     private var fsReadCallbacks: [UInt64: (String?, String?, String?) -> Void] = [:]
+    // PC 目录查看/切换（fs_dirs/fs_set_dir）
+    private var fsDirsCallbacks: [UInt64: (String?, [PCDirEntry], String?) -> Void] = [:]
+    private var fsSetDirCallbacks: [UInt64: (String?, String?) -> Void] = [:]
 
     init(desktop: BoundDesktop, secret: String) {
         self.desktop = desktop
@@ -130,6 +135,13 @@ final class ShellStore: ObservableObject {
     var baseURL: String { "\(desktop.scheme)://\(desktop.host):\(desktop.port)" }
 
     // MARK: - 生命周期
+
+    /// 壳被释放（切到另一台桌面端 / 解绑）：立即拆除 WS 并停掉重连任务。
+    /// URLSession 会强持有 delegate 直至 invalidate，不显式 close 会遗留旧连接。
+    deinit {
+        reconnectTask?.cancel()
+        ws?.close()
+    }
 
     func start() {
         connect()
@@ -373,10 +385,16 @@ final class ShellStore: ObservableObject {
     private func failPendingFs(_ reason: String) {
         let files = fsFilesCallbacks
         let reads = fsReadCallbacks
+        let dirs = fsDirsCallbacks
+        let setDirs = fsSetDirCallbacks
         fsFilesCallbacks = [:]
         fsReadCallbacks = [:]
+        fsDirsCallbacks = [:]
+        fsSetDirCallbacks = [:]
         for (_, cb) in files { cb(nil, [], reason) }
         for (_, cb) in reads { cb(nil, nil, reason) }
+        for (_, cb) in dirs { cb(nil, [], reason) }
+        for (_, cb) in setDirs { cb(nil, reason) }
     }
 
     /// 请求 PC 端项目文件列表（桌面未打开项目时 error 有值）
@@ -398,6 +416,56 @@ final class ShellStore: ObservableObject {
         sendCommand(["type": "fs_read", "req_id": reqId, "path": path]) { [weak self] ok in
             guard let self, !ok else { return }
             self.fsReadCallbacks.removeValue(forKey: reqId)?(path, nil, "发送失败，请稍候重试")
+        }
+    }
+
+    #if DEBUG
+    /// 模拟器截图/设计调试：进入一个带富 Markdown 示例的假会话
+    func startMockMarkdownPreview() {
+        pickedNew = true
+        currentSessionId = "mock-markdown-preview"
+        messages.seedMarkdownPreview()
+    }
+
+    /// 模拟器截图/设计调试：离线时造几条会话，预览历史列表版式。
+    /// 真实 hello 到达后会整体覆盖 sessions，因此不影响正常连接。
+    func seedMockSessionsForPreview() {
+        guard sessions.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        sessions = [
+            SessionMeta(id: "mock-1", title: "优化手机端历史会话列表的视觉设计",
+                        projectName: "astra-mobile", updatedAt: now - 120),
+            SessionMeta(id: "mock-2", title: "扫码绑定多桌面端与一键切换",
+                        projectName: "astra", updatedAt: now - 3600 * 4),
+            SessionMeta(id: "mock-3", title: "PC 目录切换与文件浏览",
+                        projectName: nil, updatedAt: now - 86400 * 1.2),
+            SessionMeta(id: "mock-4", title: "对接 Watch 端安装问题排查",
+                        projectName: "astra-mobile", updatedAt: now - 86400 * 3),
+            SessionMeta(id: "mock-5", title: "移动端性能优化：抽屉动效",
+                        projectName: "astra-mobile", updatedAt: now - 86400 * 40),
+        ]
+    }
+    #endif
+
+    /// 请求 PC 端可切换目录（当前项目 + 工作空间项目 + 最近使用；桌面未打开项目时 project 为 nil）
+    func requestPCDirs(completion: @escaping (_ project: String?, _ dirs: [PCDirEntry], _ error: String?) -> Void) {
+        fsReqSeq += 1
+        let reqId = fsReqSeq
+        fsDirsCallbacks[reqId] = completion
+        sendCommand(["type": "fs_dirs", "req_id": reqId]) { [weak self] ok in
+            guard let self, !ok else { return }
+            self.fsDirsCallbacks.removeValue(forKey: reqId)?(nil, [], "发送失败，请稍候重试")
+        }
+    }
+
+    /// 切换 PC 端项目目录（桌面只允许切到它已知的项目/最近目录；成功时 project 为新根）
+    func requestPCSetDir(path: String, completion: @escaping (_ project: String?, _ error: String?) -> Void) {
+        fsReqSeq += 1
+        let reqId = fsReqSeq
+        fsSetDirCallbacks[reqId] = completion
+        sendCommand(["type": "fs_set_dir", "req_id": reqId, "path": path]) { [weak self] ok in
+            guard let self, !ok else { return }
+            self.fsSetDirCallbacks.removeValue(forKey: reqId)?(nil, "发送失败，请稍候重试")
         }
     }
 
@@ -442,14 +510,16 @@ final class ShellStore: ObservableObject {
 
     private func handleEvent(_ event: ShellEvent) {
         switch event {
-        case .hello(let sessions, let queue, let config, let current, let live, let scope):
+        case .hello(let sessions, let queue, let config, let current, let live, let scope, let machine):
             astraLog("hello ✓ sessions:", sessions.count, "queue:", queue.count,
                      "current:", current ?? "nil", "live:", live.count, "scope:", scope,
+                     "machine:", machine?.displayName ?? "nil",
                      "| 本机 current:", currentSessionId ?? "nil",
                      "pickedNew:", pickedNew, "awaitingAdoption:", pendingAdoptionText != nil)
             self.sessions = sessions
             self.queue = queue
             self.config = config
+            self.machine = machine
             scopedSessionId = scope == "one" ? current : nil
             connState = .connected
             backoff = 1
@@ -502,6 +572,10 @@ final class ShellStore: ObservableObject {
             fsFilesCallbacks.removeValue(forKey: reqId)?(project, files, error)
         case .fsReadResult(let reqId, let path, let content, let error):
             fsReadCallbacks.removeValue(forKey: reqId)?(path, content, error)
+        case .fsDirsResult(let reqId, let project, let dirs, let error):
+            fsDirsCallbacks.removeValue(forKey: reqId)?(project, dirs, error)
+        case .fsSetDirResult(let reqId, let project, let error):
+            fsSetDirCallbacks.removeValue(forKey: reqId)?(project, error)
         }
     }
 

@@ -217,7 +217,6 @@ private struct ContentBottomKey: PreferenceKey {
 private struct EntryRow: View {
     let entry: ChatEntry
     @EnvironmentObject var store: ShellStore
-    @EnvironmentObject var messages: MessageStore
 
     var body: some View {
         switch entry.kind {

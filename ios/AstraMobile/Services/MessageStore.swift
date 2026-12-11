@@ -44,6 +44,43 @@ final class MessageStore: ObservableObject {
         loadedEntries[sid] != nil
     }
 
+    #if DEBUG
+    /// 模拟器截图/设计调试：注入一段富 Markdown 示例（代码块/链接/引用/列表等）
+    func seedMarkdownPreview() {
+        var user = ChatEntry(id: UUID(), kind: "user")
+        user.text = "帮我看下这段内容的 Markdown 排版：代码块、链接、引用和列表。"
+
+        var assistant = ChatEntry(id: UUID(), kind: "assistant")
+        assistant.text = """
+        ## 渲染检查
+
+        这是一个段落，包含 **粗体**、*斜体*、~~删除线~~、`inline code`，以及一个 [链接](https://example.com)。行距和字重应该看着舒服，不会糊成一片。
+
+        ---
+
+        - 列表项一
+        - 列表项二，故意写得长一点，用来看换行后的悬挂缩进是不是整齐
+        - 列表项三
+
+        1. 有序项一
+        2. 有序项二
+
+        > 引用块：这里是一段引用文字，
+        > 第二行继续。
+
+        ```swift
+        struct Hello {
+            let name = "Astra"
+            let greeting = "你好，世界"
+        }
+        ```
+        """
+        assistant.streaming = false
+
+        setCurrent(sessionId: "mock-markdown-preview", entries: [user, assistant])
+    }
+    #endif
+
     // MARK: - 打开会话
 
     /// 主动新建（web openSession(NEW)：清空条目，事件继续按会话缓冲）
