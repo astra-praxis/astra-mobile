@@ -25,6 +25,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.astra.mobile.AstraMobile.watchkitapp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # 显式钉在 target 上：Xcode 的「Update to recommended settings」会往 target
+        # 写 WATCHOS_DEPLOYMENT_TARGET=27.0，覆盖 options 里的 9.4，导致真机装不上
+        WATCHOS_DEPLOYMENT_TARGET: "9.4"
     sources:
       - path: AstraWatch
     info:
@@ -37,6 +40,7 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: io.astra.mobile.AstraMobile
         WKWatchOnly: false
+        NSMicrophoneUsageDescription: 用于录音，录完的语音由 iPhone 转写后发送
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
   AstraMobile:

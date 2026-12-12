@@ -7,8 +7,6 @@ struct WatchHomeView: View {
     @EnvironmentObject var link: WatchSessionModel
     @Environment(\.isLuminanceReduced) private var dimmed
     @State private var expanded = false
-    @State private var showInput = false
-    @State private var draft = ""
 
     var body: some View {
         ScrollView {
@@ -32,9 +30,6 @@ struct WatchHomeView: View {
         }
         .navigationTitle(link.sessionTitle ?? "Astra")
         .background(Color.black.ignoresSafeArea())
-        .sheet(isPresented: $showInput) {
-            inputPanel
-        }
     }
 
     // MARK: - AOD 常显
@@ -110,10 +105,10 @@ struct WatchHomeView: View {
                     .lineLimit(expanded ? nil : 3)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("按下麦克风，说点什么")
+                    Text("点一下麦克风开始说话")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
-                    Text("回复会出现在这里")
+                    Text("说完再点一下，自动转写发送")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.35))
                 }
@@ -155,24 +150,42 @@ struct WatchHomeView: View {
         }
     }
 
-    // MARK: - 麦克风
+    // MARK: - 麦克风（点一下开始录，再点一下发送）
 
     private var micButton: some View {
         Button {
-            showInput = true
+            Task {
+                if link.recording {
+                    await link.stopVoiceAndSend()
+                } else {
+                    await link.startVoice()
+                }
+            }
         } label: {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.astraAccent)
-                )
+            HStack(spacing: 8) {
+                Image(systemName: link.recording ? "stop.fill" : "mic.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                if link.recording {
+                    Text(Self.elapsedText(link.recordElapsed))
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(link.recording ? Color.red.opacity(0.85) : Color.astraAccent)
+            )
         }
         .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel("说话")
+        .accessibilityLabel(link.recording ? "结束并发送" : "说点什么")
+    }
+
+    private static func elapsedText(_ elapsed: TimeInterval) -> String {
+        let total = Int(elapsed.rounded(.down))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     // MARK: - 发送状态
@@ -182,6 +195,10 @@ struct WatchHomeView: View {
         switch link.sendState {
         case .none:
             EmptyView()
+        case .recording:
+            statusBanner(icon: "waveform", tint: .red, text: "录音中，点麦克风结束")
+        case .transcribing:
+            statusBanner(icon: "hourglass", tint: .astraAccent, text: "已发送，正在转写…")
         case .sent:
             statusBanner(icon: "checkmark.circle.fill", tint: .astraAccent, text: "已发送")
         case .queued:
@@ -250,51 +267,4 @@ struct WatchHomeView: View {
         .padding(.top, 30)
     }
 
-    // MARK: - 发送面板
-
-    /// 发送面板：TextField 自带听写（键盘麦克风）；发送后回落主页
-    private var inputPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("发送到「\(link.sessionTitle ?? "专用会话")」")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.55))
-            TextField("说点什么", text: $draft, axis: .vertical)
-                .lineLimit(4)
-                .padding(10)
-                .background(.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            HStack(spacing: 10) {
-                Button {
-                    link.send(draft)
-                    draft = ""
-                    showInput = false
-                } label: {
-                    Text("发送")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(draft.trimmingCharacters(in: .whitespaces).isEmpty
-                                      ? Color.astraAccent.opacity(0.35) : Color.astraAccent)
-                        )
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                Button {
-                    draft = ""
-                    showInput = false
-                } label: {
-                    Text("取消")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                .buttonStyle(PressableButtonStyle())
-            }
-        }
-        .padding(14)
-        .presentationDetents([.fraction(0.55)])
-        .presentationBackground(Color.black)
-    }
 }

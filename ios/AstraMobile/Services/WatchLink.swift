@@ -188,26 +188,79 @@ final class WatchLink: NSObject, ObservableObject {
 
     // MARK: - 手表 → 手机
 
-    private func handleWatchMessage(_ message: [String: Any]) {
+    /// 处理手表消息并返回是否成功（带 replyHandler 的通道用它回执）
+    @discardableResult
+    // MARK: - 手表录好的语音
+
+    /// 手表录音走 transferFile 送达（metadata.type == "voice"）：
+    /// 手机端转写后直接发到专用会话
+    nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard file.metadata?["type"] as? String == "voice" else { return }
+        // file.fileURL 只在回调期间有效，先拷到临时目录再异步处理
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watch-voice-\(UUID().uuidString).m4a")
+        do {
+            try FileManager.default.copyItem(at: file.fileURL, to: dest)
+        } catch {
+            Task { @MainActor in
+                self.sendToWatch(["type": "send_result", "ok": false, "reason": "transcribe_failed"])
+            }
+            return
+        }
+        Task { @MainActor in
+            await self.handleWatchVoice(dest)
+        }
+    }
+
+    /// 转写 → 发往专用会话 → 回执（文字一并回传，手表可展示）
+    private func handleWatchVoice(_ url: URL) async {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let sid = watchSessionId else {
+            sendToWatch(["type": "send_result", "ok": false, "reason": "unconfigured"])
+            return
+        }
+        guard let shell else {
+            sendToWatch(["type": "send_result", "ok": false, "reason": "not_connected"])
+            return
+        }
+        let text: String
+        do {
+            text = try await VoiceTranscriber.transcribe(url: url)
+        } catch VoiceTranscriber.Failure.empty {
+            sendToWatch(["type": "send_result", "ok": false, "reason": "transcribe_empty"])
+            return
+        } catch {
+            astraLog("watch 语音转写失败:", String(describing: error))
+            sendToWatch(["type": "send_result", "ok": false, "reason": "transcribe_failed"])
+            return
+        }
+        let ok = shell.sendToWatchSession(sid, text: text)
+        var result: [String: Any] = ["type": "send_result", "ok": ok, "text": text]
+        if !ok { result["reason"] = "not_connected" }
+        sendToWatch(result)
+    }
+
+    private func handleWatchMessage(_ message: [String: Any]) -> Bool {
         switch message["type"] as? String {
         case "send":
             guard let text = message["text"] as? String,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             guard let sid = watchSessionId else {
                 sendToWatch(["type": "send_result", "ok": false, "reason": "unconfigured"])
-                return
+                return false
             }
             guard let shell else {
                 sendToWatch(["type": "send_result", "ok": false, "reason": "not_connected"])
-                return
+                return false
             }
             let ok = shell.sendToWatchSession(sid, text: text)
             var result: [String: Any] = ["type": "send_result", "ok": ok]
             if !ok { result["reason"] = "not_connected" }
             sendToWatch(result)
+            return ok
         case "tts":
             // 手表播报控制：重播 / 停止（朗读在 iPhone 上）
-            guard let shell else { return }
+            guard let shell else { return false }
             switch message["action"] as? String {
             case "replay":
                 if let reply = lastWatchReply {
@@ -218,8 +271,10 @@ final class WatchLink: NSObject, ObservableObject {
             default:
                 break
             }
+            return true
         default:
             astraLog("watch 未知消息:", message["type"] as? String ?? "?")
+            return false
         }
     }
 
@@ -253,6 +308,17 @@ extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor in
             self.handleWatchMessage(message)
+        }
+    }
+
+    /// 手表用 sendMessage(_:replyHandler:) 发送时必须走这里：不回执的话手表侧会
+    /// 落进 errorHandler，提示「发送失败」，即使消息已经成功送达桌面端
+    nonisolated func session(_ session: WCSession,
+                             didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        Task { @MainActor in
+            let ok = self.handleWatchMessage(message)
+            replyHandler(["ok": ok])
         }
     }
 

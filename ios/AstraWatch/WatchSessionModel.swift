@@ -9,6 +9,8 @@ final class WatchSessionModel: NSObject, ObservableObject {
     /// 发送结果文案状态
     enum SendState: Equatable {
         case none
+        case recording     // 录音中（再点一下结束并发送）
+        case transcribing  // 音频已传给 iPhone，等转写
         case sent          // 已发送
         case queued        // 已排队，当前任务结束后自动发送
         case stored        // iPhone 不在线，已暂存，连接后自动发送
@@ -22,6 +24,9 @@ final class WatchSessionModel: NSObject, ObservableObject {
     @Published private(set) var lastReply: String?
     @Published private(set) var ttsSpeaking = false
     @Published private(set) var sendState: SendState = .none
+    /// 录音状态与已录时长（秒），界面显示计时
+    @Published private(set) var recording = false
+    @Published private(set) var recordElapsed: TimeInterval = 0
     /// 收到的最近回复（最多 10 条，新的在前）
     @Published private(set) var history: [String] = []
     @Published private(set) var phoneReachable = false
@@ -31,6 +36,10 @@ final class WatchSessionModel: NSObject, ObservableObject {
     @Published private(set) var binding: WatchDirectClient.Binding?
 
     private var lastConfigAt: TimeInterval = 0
+    /// 录音器（采集 + 落盘，识别在 iPhone）
+    private let voice = WatchVoiceRecorder()
+    /// 录音计时任务
+    private var recordTick: Task<Void, Never>?
     /// applicationContext 里最近一次的绑定端点（secret 送达后用它拼 Binding）
     private var pendingBindScheme: String?
     private var pendingBindHost: String?
@@ -99,6 +108,68 @@ final class WatchSessionModel: NSObject, ObservableObject {
             sendState = .stored
             WKInterfaceDevice.current().play(.click)
         }
+    }
+
+    // MARK: - 按住说话（录音 → iPhone 转写）
+
+    /// 点一下开始录音（不再弹输入框）
+    func startVoice() async {
+        guard !recording else { return }
+        guard sessionId != nil else { return }
+        let s = WCSession.default
+        guard s.activationState == .activated else {
+            sendState = .failed("WCSession 未激活")
+            scheduleSendStateReset()
+            return
+        }
+        guard await voice.start() else {
+            sendState = .failed(voice.failureReason ?? "无法开始录音")
+            scheduleSendStateReset()
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        recording = true
+        recordElapsed = 0
+        sendState = .recording
+        WKInterfaceDevice.current().play(.start)
+        recordTick = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard let self, self.recording else { return }
+                self.recordElapsed += 0.1
+                if self.recordElapsed >= WatchVoiceRecorder.maxDuration {
+                    await self.stopVoiceAndSend()
+                    return
+                }
+            }
+        }
+    }
+
+    /// 再点一下：停止录音并交给 iPhone 转写（transferFile 系统队列，
+    /// iPhone 不在线也会在它下次唤醒时自动送达）
+    func stopVoiceAndSend() async {
+        guard recording else { return }
+        recording = false
+        recordTick?.cancel()
+        recordTick = nil
+        guard let url = voice.stop() else {
+            sendState = .failed(voice.failureReason ?? "录音失败")
+            scheduleSendStateReset()
+            WKInterfaceDevice.current().play(.failure)
+            return
+        }
+        WKInterfaceDevice.current().play(.stop)
+        sendState = .transcribing
+        WCSession.default.transferFile(url, metadata: [
+            "type": "voice",
+            "created_at": Date().timeIntervalSince1970,
+        ])
+        // 传输是异步的，给它留够时间再清临时文件
+        Task {
+            try? await Task.sleep(nanoseconds: 300_000_000_000)
+            try? FileManager.default.removeItem(at: url)
+        }
+        scheduleTranscribeReset()
     }
 
     // MARK: - 直连中继
@@ -179,16 +250,35 @@ final class WatchSessionModel: NSObject, ObservableObject {
         }
     }
 
+    /// 转写没有回音时的兜底（iPhone 一直没被唤醒），避免一直停在「正在转写」
+    private func scheduleTranscribeReset() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            if case .transcribing = sendState { sendState = .none }
+        }
+    }
+
+    /// iPhone 回执里的失败原因 → 界面文案
+    private static func reasonText(_ reason: String?) -> String {
+        switch reason {
+        case "unconfigured":
+            return "未配置专用会话"
+        case "not_connected":
+            return "iPhone 未连接桌面端"
+        case "transcribe_empty":
+            return "没听清，请再说一次"
+        case "transcribe_failed":
+            return "转写失败，请重试"
+        default:
+            return "发送失败，请重试"
+        }
+    }
+
     /// 播报控制：重播 / 停止（朗读由 iPhone 代劳）
     func ttsControl(_ action: String) {
         let s = WCSession.default
         guard s.activationState == .activated, s.isReachable else { return }
         s.sendMessage(["type": "tts", "action": action], replyHandler: nil, errorHandler: nil)
-    }
-
-    /// 语音输入改走主页输入面板：watchOS TextField 自带听写（键盘麦克风）
-    func sendDraft(_ text: String) {
-        send(text)
     }
 
     /// 配置是否失效（无会话）
@@ -291,9 +381,12 @@ final class WatchSessionModel: NSObject, ObservableObject {
         case "tts_state":
             ttsSpeaking = message["speaking"] as? Bool ?? false
         case "send_result":
-            if message["ok"] as? Bool != true {
-                sendState = .failed("发送失败，请重试")
+            if message["ok"] as? Bool == true {
+                sendState = running ? .queued : .sent
+            } else {
+                sendState = .failed(Self.reasonText(message["reason"] as? String))
             }
+            scheduleSendStateReset()
         case "bind_secret":
             // 密钥只走即时消息（不落 applicationContext），到手即存 Keychain
             if let secret = message["secret"] as? String, !secret.isEmpty,
